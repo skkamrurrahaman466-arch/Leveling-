@@ -866,3 +866,365 @@ class LevelGoldBot(commands.Bot):
                     await target_ch.send(content=msg.author.mention, embed=emb)
                 except Exception:
                     pass
+
+# =====================================================================
+# 6. SLASH COMMANDS (LEVELS, 8 GAMES, REWARDS SHOP & ADMIN SETUP)
+# =====================================================================
+def reg_cmds(bot: LevelGoldBot):
+    """Registers all Leveling, Gold Mini-Game, Rewards Shop & Admin commands."""
+
+    # ---------------- PROFILE, LEVELS & LEADERBOARD ----------------
+    @bot.tree.command(name="profile", description="View your (or a member's) Chat Level, XP Bar, Gold Balance & Owned Shop Perks")
+    async def s_profile(i: discord.Interaction, member: discord.Member = None):
+        target = member or i.user
+        u = get_user(i.guild.id, target.id)
+        lvl = int(u["level"])
+        xp = int(u["xp"])
+        req = xp_for_next_level(lvl)
+        bar = make_progress_bar(xp, req)
+
+        all_u = gcfg(i.guild.id)["users"]
+        lvl_rank = sorted(all_u.keys(), key=lambda k: (int(all_u[k]["level"]), int(all_u[k]["xp"])), reverse=True).index(str(target.id)) + 1
+        gold_rank = sorted(all_u.keys(), key=lambda k: int(all_u[k]["gold"]), reverse=True).index(str(target.id)) + 1
+
+        perks_str = ", ".join(
+            f"{SHOP_ITEMS[p]['emoji']} `{SHOP_ITEMS[p]['name']}`"
+            for p in u.get("perks", [])
+            if p in SHOP_ITEMS
+        ) or "*None yet — visit `/shop`!*"
+
+        emb = discord.Embed(
+            title=f"🎖️ Player Profile — {target.display_name}",
+            description=f"⭐ **Chat Level:** **`{lvl}`** *(Rank `#{lvl_rank}`)*\n{bar} (`{xp:,}/{req:,} XP`)",
+            color=discord.Color.gold(),
+            timestamp=discord.utils.utcnow(),
+        )
+        emb.set_thumbnail(url=target.display_avatar.url)
+        emb.add_field(name="🪙 Gold Balance", value=f"**`{u['gold']:,}` Gold** *(Rank `#{gold_rank}`)*", inline=True)
+        emb.add_field(name="💬 Chat Messages", value=f"`{u['msgs']:,}`", inline=True)
+        emb.add_field(name="🎮 Games Record", value=f"`{u['games_won']}` Wins / `{u['games_played']}` Played", inline=True)
+        emb.add_field(name="🛍️ Owned Shop Rewards", value=perks_str, inline=False)
+        emb.set_footer(text="Chat for Levels ⭐ • Play /games for Gold 🪙 • Buy perks in /shop 🛒")
+        await i.response.send_message(embed=emb)
+
+    @bot.tree.command(name="level", description="Quickly check your (or another player's) Chat Level & XP progress")
+    async def s_level(i: discord.Interaction, member: discord.Member = None):
+        await s_profile.callback(i, member)
+
+    @bot.tree.command(name="leaderboard", description="View the Top 10 Players by Chat Level or Gold Balance")
+    @app_commands.choices(category=[
+        app_commands.Choice(name="⭐ Top Chat Levels", value="level"),
+        app_commands.Choice(name="🪙 Richest Gold Players", value="gold"),
+    ])
+    async def s_lb(i: discord.Interaction, category: app_commands.Choice[str]):
+        users = gcfg(i.guild.id)["users"]
+        if not users:
+            return await i.response.send_message("📊 No player data recorded yet!", ephemeral=True)
+
+        if category.value == "level":
+            ranked = sorted(users.items(), key=lambda kv: (int(kv[1]["level"]), int(kv[1]["xp"])), reverse=True)[:10]
+            title = f"⭐ {i.guild.name} — TOP 10 CHAT LEVELS"
+            lines = [f"**#{idx}** <@{uid}> — **Level `{d['level']}`** (`{d['xp']:,}` XP • `{d['msgs']:,}` msgs)" for idx, (uid, d) in enumerate(ranked, 1)]
+        else:
+            ranked = sorted(users.items(), key=lambda kv: int(kv[1]["gold"]), reverse=True)[:10]
+            title = f"🪙 {i.guild.name} — TOP 10 RICHEST PLAYERS (GOLD)"
+            lines = [f"**#{idx}** <@{uid}> — **`{d['gold']:,}` Gold** (`{d['games_won']}` game wins)" for idx, (uid, d) in enumerate(ranked, 1)]
+
+        await i.response.send_message(embed=discord.Embed(title=title, description="\n".join(lines), color=discord.Color.gold()))
+
+    # ---------------- REWARDS SHOP & ROWIFI NICKNAME BYPASS ----------------
+    @bot.tree.command(name="shop", description="Open the Gold Rewards Shop (Gold Role, RoWifi Nickname Bypass, Image & GIF Perms)")
+    async def s_shop(i: discord.Interaction):
+        emb = build_shop_embed(i.guild, i.user)
+        await i.response.send_message(embed=emb, view=RewardsShopView())
+
+    @bot.tree.command(name="set_nick", description="RoWifi Nickname Bypass Holders: Change your custom server nickname anytime!")
+    async def s_setnick(i: discord.Interaction, new_nickname: str):
+        u = get_user(i.guild.id, i.user.id)
+        nick_rid = int(gcfg(i.guild.id).get("nick_role", 0))
+        has_role = bool(nick_rid and any(r.id == nick_rid for r in i.user.roles))
+        if "nick_bypass" not in u.get("perks", []) and not has_role and not i.user.guild_permissions.administrator:
+            price = get_item_price(i.guild.id, "nick_bypass")
+            return await i.response.send_message(
+                f"🔒 You need the **🏷️ RoWifi Nickname Bypass** perk (`{price:,}` Gold in `/shop`) to use `/set_nick`!",
+                ephemeral=True,
+            )
+        clean_nick = new_nickname.strip()[:32]
+        if not clean_nick:
+            return await i.response.send_message("❌ Enter a valid nickname.", ephemeral=True)
+        try:
+            await i.user.edit(nick=clean_nick, reason="RoWifi Nickname Bypass Shop Perk")
+            await i.response.send_message(f"🏷️ Nickname updated to **`{clean_nick}`**! *(Protected by RoWifi Nickname Bypass)*", ephemeral=True)
+        except discord.Forbidden:
+            await i.response.send_message("⚠️ Discord prevents bots from changing the Server Owner's or higher-ranked member's nickname.", ephemeral=True)
+
+    @bot.tree.command(name="pay", description="Send some of your Gold to another player")
+    async def s_pay(i: discord.Interaction, member: discord.Member, amount: int):
+        if member.bot or member.id == i.user.id:
+            return await i.response.send_message("❌ Pick another human member to pay.", ephemeral=True)
+        if amount <= 0:
+            return await i.response.send_message("❌ Amount must be greater than `0`.", ephemeral=True)
+        sender = get_user(i.guild.id, i.user.id)
+        if int(sender["gold"]) < amount:
+            return await i.response.send_message(f"❌ You only have `{sender['gold']:,}` Gold!", ephemeral=True)
+        rec = get_user(i.guild.id, member.id)
+        sender["gold"] -= amount
+        rec["gold"] += amount
+        save_db()
+        await i.response.send_message(f"💸 {i.user.mention} sent **`{amount:,}` Gold** to {member.mention}!")
+
+    # ---------------- GAMES DIRECTORY + 8 MINI-GAMES ----------------
+    @bot.tree.command(name="games", description="View the complete list of 8 Discord Mini-Games to earn Gold!")
+    async def s_games(i: discord.Interaction):
+        u = get_user(i.guild.id, i.user.id)
+        emb = discord.Embed(
+            title="🎮 GOLD ARCADE — ALL 8 DISCORD MINI-GAMES",
+            description=(
+                f"💰 **Your Gold:** **`{u['gold']:,}` Gold**\n"
+                "*Play free games to stack starter Gold, then multiply it in High-Stakes Arena games!*\n\n"
+                "**🆓 FREE-TO-PLAY GOLD GAMES (Zero Risk — Great Starting Gold!)**\n"
+                "╭・🧠 **`/trivia`** — Answer 4-button trivia questions (`+1,800` to `+2,800` Gold)\n"
+                "┃・⚡ **`/math_rush`** — Solve speed-math puzzles (`+2,000` to `+3,000` Gold)\n"
+                "┃・✂️ **`/rps`** — Rock Paper Scissors vs Bot (`+1,500` Gold free OR `2x` bet!)\n"
+                "╰・📈 **`/highlow`** — Guess Higher/Lower/Exact (`+1,800`–`+6,000` free OR `2x/5x` bet!)\n\n"
+                "**🔥 HIGH-STAKES GOLD WAGER GAMES (Fastest Path to 100K & 500K!)**\n"
+                "╭・💣 **`/mines <bet> [bombs]`** — 3x3 Treasure Grid; open chests & **Cash Out** before hitting a bomb!\n"
+                "┃・🃏 **`/blackjack <bet>`** — Interactive Hit/Stand cards (`2x` win, `2.5x` Blackjack!)\n"
+                "┃・🎰 **`/slots <bet>`** — 3-Reel Gold Slots (Pair `1.5x`, Triple up to **`15x` Jackpot!**)\n"
+                "╰・🪙 **`/coinflip <bet> <side>`** — Instant Heads/Tails double-or-nothing (`2x`!)"
+            ),
+            color=discord.Color.from_rgb(245, 184, 0),
+        )
+        emb.set_footer(text="Spend your winnings in /shop for Image Perms, GIF Perms, Gold Role & RoWifi Nickname Bypass!")
+        await i.response.send_message(embed=emb)
+
+    @bot.tree.command(name="trivia", description="Game #1: Answer a 4-button trivia question to earn free Gold!")
+    async def s_trivia(i: discord.Interaction):
+        err = check_games_channel(i)
+        if err:
+            return await i.response.send_message(err, ephemeral=True)
+        cd = check_free_game_cd(i.guild.id, i.user.id)
+        if cd > 0:
+            return await i.response.send_message(f"⏳ Wait **`{cd}s`** before playing another free Gold game!", ephemeral=True)
+        q, opts, ans_idx, reward = random.choice(TRIVIA_BANK)
+        emb = discord.Embed(
+            title=f"🧠 GOLD TRIVIA — Prize: {reward:,} Gold",
+            description=f"**{q}**\n\n*You have `30 seconds` — tap the right answer below!*",
+            color=discord.Color.blurple(),
+        )
+        await i.response.send_message(embed=emb, view=TriviaView(i.user.id, i.guild.id, opts, ans_idx, reward))
+
+    @bot.tree.command(name="math_rush", description="Game #2: Fast speed-math challenge for up to 3,000 free Gold!")
+    async def s_math(i: discord.Interaction):
+        err = check_games_channel(i)
+        if err:
+            return await i.response.send_message(err, ephemeral=True)
+        cd = check_free_game_cd(i.guild.id, i.user.id)
+        if cd > 0:
+            return await i.response.send_message(f"⏳ Wait **`{cd}s`** before playing another free Gold game!", ephemeral=True)
+
+        op = random.choice(["+", "-", "*"])
+        if op == "*":
+            a, b = random.randint(4, 15), random.randint(3, 12)
+            ans = a * b
+        elif op == "+":
+            a, b = random.randint(15, 95), random.randint(15, 95)
+            ans = a + b
+        else:
+            a = random.randint(40, 120)
+            b = random.randint(12, a - 5)
+            ans = a - b
+
+        choices = {ans}
+        while len(choices) < 4:
+            offset = random.choice([-12, -10, -5, -3, -2, -1, 1, 2, 3, 5, 10, 12])
+            choices.add(ans + offset)
+        opt_list = list(choices)
+        random.shuffle(opt_list)
+
+        emb = discord.Embed(
+            title="⚡ MATH RUSH — Prize: 2,000 Gold (+1,000 Speed Bonus!)",
+            description=f"Solve fast: **`{a} {op} {b} = ?`**\n*Answer in under 4 seconds for maximum bonus Gold!*",
+            color=discord.Color.orange(),
+        )
+        await i.response.send_message(embed=emb, view=MathRushView(i.user.id, i.guild.id, opt_list, ans, 2000))
+
+    @bot.tree.command(name="rps", description="Game #3: Rock Paper Scissors — play free (+1,500 Gold) or wager for 2x!")
+    async def s_rps(i: discord.Interaction, bet: int = 0):
+        err = check_games_channel(i)
+        if err:
+            return await i.response.send_message(err, ephemeral=True)
+        if bet < 0:
+            return await i.response.send_message("❌ Bet cannot be negative.", ephemeral=True)
+        u = get_user(i.guild.id, i.user.id)
+        if bet == 0:
+            cd = check_free_game_cd(i.guild.id, i.user.id)
+            if cd > 0:
+                return await i.response.send_message(f"⏳ Wait **`{cd}s`** for free mode (or wager Gold anytime)!", ephemeral=True)
+        else:
+            if int(u["gold"]) < bet:
+                return await i.response.send_message(f"❌ You only have `{u['gold']:,}` Gold!", ephemeral=True)
+            u["gold"] -= bet
+            save_db()
+
+        prize_txt = f"Wager: **`{bet:,}` Gold** (`2x` payout)" if bet > 0 else "Free Play (**`+1,500` Gold** on win)"
+        emb = discord.Embed(title="✂️ ROCK PAPER SCISSORS", description=f"{prize_txt}\n\nPick your move below!", color=discord.Color.blurple())
+        await i.response.send_message(embed=emb, view=RPSView(i.user.id, i.guild.id, bet))
+
+    @bot.tree.command(name="highlow", description="Game #4: Guess Higher, Lower, or Exact (Free or 2x/5x Gold Bet)!")
+    async def s_hl(i: discord.Interaction, bet: int = 0):
+        err = check_games_channel(i)
+        if err:
+            return await i.response.send_message(err, ephemeral=True)
+        if bet < 0:
+            return await i.response.send_message("❌ Bet cannot be negative.", ephemeral=True)
+        u = get_user(i.guild.id, i.user.id)
+        if bet == 0:
+            cd = check_free_game_cd(i.guild.id, i.user.id)
+            if cd > 0:
+                return await i.response.send_message(f"⏳ Wait **`{cd}s`** for free mode (or wager Gold anytime)!", ephemeral=True)
+        else:
+            if int(u["gold"]) < bet:
+                return await i.response.send_message(f"❌ You only have `{u['gold']:,}` Gold!", ephemeral=True)
+            u["gold"] -= bet
+            save_db()
+
+        secret = random.randint(1, 100)
+        hint = random.randint(15, 85)
+        emb = discord.Embed(
+            title="📈 HIGH-LOW CHALLENGE",
+            description=(
+                f"I picked a secret number between **`1`** and **`100`**.\n"
+                f"🔮 **Your Hint Number:** **`{hint}`**\n\n"
+                f"Is the secret number **Lower**, **Higher**, or **Exact**?"
+            ),
+            color=discord.Color.teal(),
+        )
+        await i.response.send_message(embed=emb, view=HighLowView(i.user.id, i.guild.id, bet, hint, secret))
+
+    @bot.tree.command(name="mines", description="Game #5: 3x3 Treasure Mines — uncover Gold chests & Cash Out before hitting a bomb!")
+    async def s_mines(i: discord.Interaction, bet: int, bombs: int = 2):
+        err = check_games_channel(i)
+        if err:
+            return await i.response.send_message(err, ephemeral=True)
+        if bet < 100:
+            return await i.response.send_message("❌ Minimum bet for Mines is `100` Gold (play `/trivia` for free Gold first!).", ephemeral=True)
+        bombs = max(1, min(bombs, 6))
+        u = get_user(i.guild.id, i.user.id)
+        if int(u["gold"]) < bet:
+            return await i.response.send_message(f"❌ You only have `{u['gold']:,}` Gold!", ephemeral=True)
+        u["gold"] -= bet
+        save_db()
+
+        emb = discord.Embed(
+            title=f"💣 TREASURE MINES — Bet: {bet:,} Gold ({bombs} Bombs)",
+            description="Tap tiles below to uncover 💰 Gold Chests. Tap **💰 Cash Out** anytime before you hit a 💣!",
+            color=discord.Color.gold(),
+        )
+        await i.response.send_message(embed=emb, view=MinesView(i.user.id, i.guild.id, bet, bombs))
+
+    @bot.tree.command(name="blackjack", description="Game #6: Play interactive Blackjack (Hit / Stand) for 2x–2.5x Gold!")
+    async def s_bj(i: discord.Interaction, bet: int):
+        err = check_games_channel(i)
+        if err:
+            return await i.response.send_message(err, ephemeral=True)
+        if bet < 100:
+            return await i.response.send_message("❌ Minimum bet for Blackjack is `100` Gold.", ephemeral=True)
+        u = get_user(i.guild.id, i.user.id)
+        if int(u["gold"]) < bet:
+            return await i.response.send_message(f"❌ You only have `{u['gold']:,}` Gold!", ephemeral=True)
+        u["gold"] -= bet
+        save_db()
+
+        p_cards = [_draw_card(), _draw_card()]
+        d_cards = [_draw_card(), _draw_card()]
+        view = BlackjackView(i.user.id, i.guild.id, bet, p_cards, d_cards)
+
+        if _hand_total(p_cards) == 21:
+            payout = int(bet * 2.5)
+            bal = add_gold(i.guild.id, i.user.id, payout, won=True)
+            for item in view.children:
+                item.disabled = True
+            emb = view.build_embed(True, f"👑 **NATURAL BLACKJACK (21)!** Won **+{payout:,} Gold**!\n💰 **Balance:** `{bal:,}` Gold", discord.Color.gold())
+            return await i.response.send_message(embed=emb, view=view)
+
+        await i.response.send_message(embed=view.build_embed(False, "*Tap **Hit** for another card or **Stand** to hold!*"), view=view)
+
+    @bot.tree.command(name="slots", description="Game #7: Spin the 3-Reel Gold Slots (Up to 15x Jackpot!)")
+    async def s_slots(i: discord.Interaction, bet: int):
+        err = check_games_channel(i)
+        if err:
+            return await i.response.send_message(err, ephemeral=True)
+        if bet < 100:
+            return await i.response.send_message("❌ Minimum bet for Slots is `100` Gold.", ephemeral=True)
+        u = get_user(i.guild.id, i.user.id)
+        if int(u["gold"]) < bet:
+            return await i.response.send_message(f"❌ You only have `{u['gold']:,}` Gold!", ephemeral=True)
+        u["gold"] -= bet
+        save_db()
+
+        r1, r2, r3 = random.choices(SLOT_SYMBOLS, weights=SLOT_WEIGHTS, k=3)
+        if r1 == r2 == r3:
+            mult = SLOT_TRIPLE_MULT[r1]
+            payout = bet * mult
+            bal = add_gold(i.guild.id, i.user.id, payout, won=True)
+            res_txt, col = f"🎉 **TRIPLE {r1} JACKPOT (`{mult}x`)!** Won **+{payout:,} Gold**!", discord.Color.gold()
+        elif r1 == r2 or r2 == r3 or r1 == r3:
+            payout = int(bet * 1.5)
+            bal = add_gold(i.guild.id, i.user.id, payout, won=True)
+            res_txt, col = f"✨ **DOUBLE MATCH (`1.5x`)!** Won **+{payout:,} Gold**!", discord.Color.brand_green()
+        else:
+            bal = add_gold(i.guild.id, i.user.id, 0, won=False)
+            res_txt, col = f"💀 No match — lost `{bet:,}` Gold.", discord.Color.red()
+
+        emb = discord.Embed(
+            title="🎰 GOLD CASINO SLOTS",
+            description=f"╔══════════════╗\n║   {r1}  |  {r2}  |  {r3}   ║\n╚══════════════╝\n\n{res_txt}\n💰 **Balance:** `{bal:,}` Gold",
+            color=col,
+        )
+        await i.response.send_message(embed=emb)
+
+    @bot.tree.command(name="coinflip", description="Game #8: Flip a Gold Coin — double your wager on a match!")
+    @app_commands.choices(side=[
+        app_commands.Choice(name="🪙 Heads", value="Heads"),
+        app_commands.Choice(name="🦅 Tails", value="Tails"),
+    ])
+    async def s_cf(i: discord.Interaction, bet: int, side: app_commands.Choice[str]):
+        err = check_games_channel(i)
+        if err:
+            return await i.response.send_message(err, ephemeral=True)
+        if bet < 50:
+            return await i.response.send_message("❌ Minimum bet is `50` Gold.", ephemeral=True)
+        u = get_user(i.guild.id, i.user.id)
+        if int(u["gold"]) < bet:
+            return await i.response.send_message(f"❌ You only have `{u['gold']:,}` Gold!", ephemeral=True)
+        u["gold"] -= bet
+        save_db()
+
+        landed = random.choice(["Heads", "Tails"])
+        if landed == side.value:
+            payout = bet * 2
+            bal = add_gold(i.guild.id, i.user.id, payout, won=True)
+            emb = discord.Embed(
+                title=f"🪙 COINFLIP — LANDED ON {landed.upper()}!",
+                description=f"✅ You called it! Won **+{payout:,} Gold**!\n💰 **Balance:** `{bal:,}` Gold",
+                color=discord.Color.brand_green(),
+            )
+        else:
+            bal = add_gold(i.guild.id, i.user.id, 0, won=False)
+            emb = discord.Embed(
+                title=f"🪙 COINFLIP — LANDED ON {landed.upper()}!",
+                description=f"❌ You picked `{side.value}` and lost `{bet:,}` Gold.\n💰 **Balance:** `{bal:,}` Gold",
+                color=discord.Color.red(),
+            )
+        await i.response.send_message(embed=emb)
+
+    # ---------------- ADMIN SETUP & MANAGEMENT COMMANDS ----------------
+    @bot.tree.command(name="shop_autocreate", description="Admins: Auto-create & bind all 4 Shop Roles (Gold Role, RoWifi Nickname Bypass, Image & GIF Perms)!")
+    async def s_autocreate(i: discord.Interaction):
+        if not i.user.guild_permissions.administrator:
+            return await i.response.send_message("❌ Administrators only.", ephemeral=True)
+        await i.response.defer(ephemeral=True)
+        g = i.guild
+        c = gcfg(g.id)
+ 
