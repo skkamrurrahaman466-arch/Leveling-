@@ -461,4 +461,408 @@ class MathRushView(discord.ui.View):
 
 
 # --- GAME 3: ROCK PAPER SCISSORS (FREE OR 2X WAGER) ---
-class RPSVi
+class RPSView(discord.ui.View):
+    def __init__(self, user_id: int, guild_id: int, bet: int):
+        super().__init__(timeout=30)
+        self.user_id = user_id
+        self.guild_id = guild_id
+        self.bet = bet
+        self.done = False
+
+    async def _play(self, i: discord.Interaction, choice: str):
+        if i.user.id != self.user_id:
+            return await i.response.send_message("❌ Start your own game with `/rps`!", ephemeral=True)
+        if self.done:
+            return
+        self.done = True
+        for item in self.children:
+            item.disabled = True
+
+        bot_choice = random.choice(["Rock", "Paper", "Scissors"])
+        icons = {"Rock": "🪨", "Paper": "📄", "Scissors": "✂️"}
+        wins = {("Rock", "Scissors"), ("Paper", "Rock"), ("Scissors", "Paper")}
+
+        if choice == bot_choice:
+            bal = add_gold(self.guild_id, self.user_id, self.bet, won=False)
+            title, col = "🤝 DRAW!", discord.Color.light_grey()
+            res_txt = "Your bet was refunded!" if self.bet > 0 else "No Gold won—try again!"
+        elif (choice, bot_choice) in wins:
+            payout = (self.bet * 2) if self.bet > 0 else 1500
+            bal = add_gold(self.guild_id, self.user_id, payout, won=True)
+            title, col = "🏆 YOU WIN!", discord.Color.brand_green()
+            res_txt = f"You won **+{payout:,} Gold**!"
+        else:
+            bal = add_gold(self.guild_id, self.user_id, 0, won=False)
+            title, col = "💀 BOT WINS!", discord.Color.red()
+            res_txt = f"Lost `{self.bet:,}` Gold." if self.bet > 0 else "Better luck next round!"
+
+        emb = discord.Embed(
+            title=f"✂️ ROCK PAPER SCISSORS — {title}",
+            description=(
+                f"👤 **You:** {icons[choice]} `{choice}`  vs  🤖 **Bot:** {icons[bot_choice]} `{bot_choice}`\n\n"
+                f"🪙 {res_txt}\n💰 **Balance:** `{bal:,}` Gold"
+            ),
+            color=col,
+        )
+        await i.response.edit_message(embed=emb, view=self)
+
+    @discord.ui.button(label="Rock", style=discord.ButtonStyle.secondary, emoji="🪨")
+    async def b_rock(self, i: discord.Interaction, b: discord.ui.Button):
+        await self._play(i, "Rock")
+
+    @discord.ui.button(label="Paper", style=discord.ButtonStyle.primary, emoji="📄")
+    async def b_paper(self, i: discord.Interaction, b: discord.ui.Button):
+        await self._play(i, "Paper")
+
+    @discord.ui.button(label="Scissors", style=discord.ButtonStyle.danger, emoji="✂️")
+    async def b_scis(self, i: discord.Interaction, b: discord.ui.Button):
+        await self._play(i, "Scissors")
+
+
+# --- GAME 4: HIGHER / LOWER / EXACT (FREE OR WAGER) ---
+class HighLowView(discord.ui.View):
+    def __init__(self, user_id: int, guild_id: int, bet: int, hint: int, secret: int):
+        super().__init__(timeout=30)
+        self.user_id = user_id
+        self.guild_id = guild_id
+        self.bet = bet
+        self.hint = hint
+        self.secret = secret
+        self.done = False
+
+    async def _guess(self, i: discord.Interaction, pick: str):
+        if i.user.id != self.user_id:
+            return await i.response.send_message("❌ Start your own game with `/highlow`!", ephemeral=True)
+        if self.done:
+            return
+        self.done = True
+        for item in self.children:
+            item.disabled = True
+
+        won, jackpot = False, False
+        if pick == "high" and self.secret > self.hint:
+            won = True
+        elif pick == "low" and self.secret < self.hint:
+            won = True
+        elif pick == "exact" and self.secret == self.hint:
+            won, jackpot = True, True
+
+        if won:
+            if self.bet > 0:
+                payout = self.bet * (5 if jackpot else 2)
+            else:
+                payout = 6000 if jackpot else 1800
+            bal = add_gold(self.guild_id, self.user_id, payout, won=True)
+            emb = discord.Embed(
+                title="📈 HIGH-LOW — JACKPOT!" if jackpot else "📈 HIGH-LOW — YOU WIN!",
+                description=(
+                    f"🔮 **Hint:** `{self.hint}` • 🎯 **Secret Number:** **`{self.secret}`**\n"
+                    f"🪙 **Payout:** **+{payout:,} Gold**\n💰 **Balance:** `{bal:,}` Gold"
+                ),
+                color=discord.Color.brand_green(),
+            )
+        else:
+            bal = add_gold(self.guild_id, self.user_id, 0, won=False)
+            emb = discord.Embed(
+                title="📉 HIGH-LOW — YOU LOST",
+                description=(
+                    f"🔮 **Hint:** `{self.hint}` • 🎯 **Secret Number:** **`{self.secret}`**\n"
+                    f"💰 **Balance:** `{bal:,}` Gold"
+                ),
+                color=discord.Color.red(),
+            )
+        await i.response.edit_message(embed=emb, view=self)
+
+    @discord.ui.button(label="Lower", style=discord.ButtonStyle.danger, emoji="⬇️")
+    async def b_low(self, i: discord.Interaction, b: discord.ui.Button):
+        await self._guess(i, "low")
+
+    @discord.ui.button(label="Exact (5x)", style=discord.ButtonStyle.primary, emoji="🎯")
+    async def b_exact(self, i: discord.Interaction, b: discord.ui.Button):
+        await self._guess(i, "exact")
+
+    @discord.ui.button(label="Higher", style=discord.ButtonStyle.success, emoji="⬆️")
+    async def b_high(self, i: discord.Interaction, b: discord.ui.Button):
+        await self._guess(i, "high")
+
+
+# --- GAME 5: INTERACTIVE 3x3 TREASURE MINES ---
+class MinesView(discord.ui.View):
+    """3x3 interactive Treasure Grid: open safe chests to scale multiplier, then Cash Out!"""
+
+    def __init__(self, user_id: int, guild_id: int, bet: int, bomb_count: int):
+        super().__init__(timeout=90)
+        self.user_id = user_id
+        self.guild_id = guild_id
+        self.bet = bet
+        self.bomb_count = bomb_count
+        self.bombs = set(random.sample(range(9), bomb_count))
+        self.opened: set[int] = set()
+        self.ended = False
+
+        for idx in range(9):
+            btn = discord.ui.Button(label="?", style=discord.ButtonStyle.secondary, row=idx // 3)
+            btn.callback = self._make_tile_cb(idx, btn)
+            self.add_item(btn)
+
+        self.cashout_btn = discord.ui.Button(label="Cash Out (0 Gold)", style=discord.ButtonStyle.success, emoji="💰", disabled=True, row=3)
+        self.cashout_btn.callback = self._cashout_cb
+        self.add_item(self.cashout_btn)
+
+    def current_payout(self) -> int:
+        if not self.opened:
+            return 0
+        mult = 1.0
+        safe_total = 9 - self.bomb_count
+        for step in range(len(self.opened)):
+            mult *= (9 - step) / max(1, (safe_total - step))
+        return int(self.bet * round(mult * 0.96, 2))
+
+    def _reveal_all(self):
+        for idx in range(9):
+            btn = self.children[idx]
+            btn.disabled = True
+            if idx in self.bombs:
+                btn.label = "💣"
+                btn.style = discord.ButtonStyle.danger
+            elif idx in self.opened:
+                btn.label = "💰"
+                btn.style = discord.ButtonStyle.success
+            else:
+                btn.label = "💎"
+                btn.style = discord.ButtonStyle.secondary
+        self.cashout_btn.disabled = True
+
+    def _make_tile_cb(self, idx: int, btn: discord.ui.Button):
+        async def _cb(i: discord.Interaction):
+            if i.user.id != self.user_id:
+                return await i.response.send_message("❌ Start your own Mines game with `/mines`!", ephemeral=True)
+            if self.ended or idx in self.opened:
+                return
+
+            if idx in self.bombs:
+                self.ended = True
+                self._reveal_all()
+                bal = add_gold(self.guild_id, self.user_id, 0, won=False)
+                emb = discord.Embed(
+                    title="💣 BOOM! YOU HIT A MINE!",
+                    description=f"💥 Lost your **`{self.bet:,}` Gold** wager!\n💰 **Balance:** `{bal:,}` Gold",
+                    color=discord.Color.red(),
+                )
+                return await i.response.edit_message(embed=emb, view=self)
+
+            self.opened.add(idx)
+            btn.label = "💰"
+            btn.style = discord.ButtonStyle.success
+            btn.disabled = True
+            payout = self.current_payout()
+
+            if len(self.opened) >= (9 - self.bomb_count):
+                self.ended = True
+                self._reveal_all()
+                bal = add_gold(self.guild_id, self.user_id, payout, won=True)
+                emb = discord.Embed(
+                    title="🏆 BOARD CLEARED — MAX JACKPOT!",
+                    description=f"💎 You uncovered every safe chest and won **+{payout:,} Gold**!\n💰 **Balance:** `{bal:,}` Gold",
+                    color=discord.Color.gold(),
+                )
+                return await i.response.edit_message(embed=emb, view=self)
+
+            self.cashout_btn.disabled = False
+            self.cashout_btn.label = f"Cash Out ({payout:,} Gold)"
+            emb = discord.Embed(
+                title=f"💣 TREASURE MINES ({self.bomb_count} Bombs)",
+                description=(
+                    f"💎 **Safe Chests Found:** `{len(self.opened)}/{9 - self.bomb_count}`\n"
+                    f"🪙 **Current Cash Out:** **`{payout:,}` Gold**\n"
+                    f"*Open another tile to multiply your payout, or tap **💰 Cash Out** now!*"
+                ),
+                color=discord.Color.gold(),
+            )
+            await i.response.edit_message(embed=emb, view=self)
+        return _cb
+
+    async def _cashout_cb(self, i: discord.Interaction):
+        if i.user.id != self.user_id:
+            return await i.response.send_message("❌ That's not your Mines board!", ephemeral=True)
+        if self.ended or not self.opened:
+            return
+        self.ended = True
+        payout = self.current_payout()
+        self._reveal_all()
+        bal = add_gold(self.guild_id, self.user_id, payout, won=True)
+        emb = discord.Embed(
+            title="💰 CASHED OUT SAFELY!",
+            description=f"✅ You walked away with **+{payout:,} Gold** from `{len(self.opened)}` chest(s)!\n💰 **Balance:** `{bal:,}` Gold",
+            color=discord.Color.brand_green(),
+        )
+        await i.response.edit_message(embed=emb, view=self)
+
+
+# --- GAME 6: INTERACTIVE BLACKJACK (HIT / STAND) ---
+def _draw_card() -> tuple[str, int]:
+    faces = [("A", 11), ("2", 2), ("3", 3), ("4", 4), ("5", 5), ("6", 6), ("7", 7), ("8", 8), ("9", 9), ("10", 10), ("J", 10), ("Q", 10), ("K", 10)]
+    suit = random.choice(["♠️", "♥️", "♦️", "♣️"])
+    rank, val = random.choice(faces)
+    return f"{rank}{suit}", val
+
+
+def _hand_total(cards: list[tuple[str, int]]) -> int:
+    total = sum(v for _, v in cards)
+    aces = sum(1 for lbl, _ in cards if lbl.startswith("A"))
+    while total > 21 and aces > 0:
+        total -= 10
+        aces -= 1
+    return total
+
+
+def _fmt_hand(cards: list[tuple[str, int]]) -> str:
+    return " ".join(f"`{lbl}`" for lbl, _ in cards)
+
+
+class BlackjackView(discord.ui.View):
+    def __init__(self, user_id: int, guild_id: int, bet: int, p_cards: list, d_cards: list):
+        super().__init__(timeout=60)
+        self.user_id = user_id
+        self.guild_id = guild_id
+        self.bet = bet
+        self.p_cards = p_cards
+        self.d_cards = d_cards
+        self.done = False
+
+    def build_embed(self, reveal_dealer: bool = False, footer: str = "", color: discord.Color = discord.Color.blurple()) -> discord.Embed:
+        p_tot = _hand_total(self.p_cards)
+        d_str = f"{_fmt_hand(self.d_cards)} (**`{_hand_total(self.d_cards)}`**)" if reveal_dealer else f"`{self.d_cards[0][0]}` `🂠` (**`?`**)"
+        emb = discord.Embed(
+            title=f"🃏 GOLD BLACKJACK — Bet: {self.bet:,} Gold",
+            description=(
+                f"👤 **Your Hand:** {_fmt_hand(self.p_cards)} (**`{p_tot}`**)\n"
+                f"🤖 **Dealer Hand:** {d_str}\n\n"
+                + footer
+            ),
+            color=color,
+        )
+        return emb
+
+    @discord.ui.button(label="Hit", style=discord.ButtonStyle.primary, emoji="🃏")
+    async def b_hit(self, i: discord.Interaction, b: discord.ui.Button):
+        if i.user.id != self.user_id:
+            return await i.response.send_message("❌ Start your own game with `/blackjack`!", ephemeral=True)
+        if self.done:
+            return
+        self.p_cards.append(_draw_card())
+        p_tot = _hand_total(self.p_cards)
+        if p_tot > 21:
+            self.done = True
+            for item in self.children:
+                item.disabled = True
+            bal = add_gold(self.guild_id, self.user_id, 0, won=False)
+            emb = self.build_embed(True, f"💥 **BUST (`{p_tot}`)!** Lost `{self.bet:,}` Gold.\n💰 **Balance:** `{bal:,}` Gold", discord.Color.red())
+            return await i.response.edit_message(embed=emb, view=self)
+        if p_tot == 21:
+            return await self._finish_stand(i)
+        await i.response.edit_message(embed=self.build_embed(False, "*Tap **Hit** for another card or **Stand** to hold!*"), view=self)
+
+    @discord.ui.button(label="Stand", style=discord.ButtonStyle.success, emoji="✋")
+    async def b_stand(self, i: discord.Interaction, b: discord.ui.Button):
+        if i.user.id != self.user_id:
+            return await i.response.send_message("❌ Start your own game with `/blackjack`!", ephemeral=True)
+        if self.done:
+            return
+        await self._finish_stand(i)
+
+    async def _finish_stand(self, i: discord.Interaction):
+        self.done = True
+        for item in self.children:
+            item.disabled = True
+        while _hand_total(self.d_cards) < 17:
+            self.d_cards.append(_draw_card())
+
+        p_tot, d_tot = _hand_total(self.p_cards), _hand_total(self.d_cards)
+        if d_tot > 21 or p_tot > d_tot:
+            payout = self.bet * 2
+            bal = add_gold(self.guild_id, self.user_id, payout, won=True)
+            txt, col = f"🏆 **YOU WIN!** Earned **+{payout:,} Gold**!\n💰 **Balance:** `{bal:,}` Gold", discord.Color.brand_green()
+        elif p_tot == d_tot:
+            bal = add_gold(self.guild_id, self.user_id, self.bet, won=False)
+            txt, col = f"🤝 **PUSH (TIE)!** Your `{self.bet:,}` Gold was refunded.\n💰 **Balance:** `{bal:,}` Gold", discord.Color.light_grey()
+        else:
+            bal = add_gold(self.guild_id, self.user_id, 0, won=False)
+            txt, col = f"💀 **DEALER WINS (`{d_tot}`).** Lost `{self.bet:,}` Gold.\n💰 **Balance:** `{bal:,}` Gold", discord.Color.red()
+        await i.response.edit_message(embed=self.build_embed(True, txt, col), view=self)
+
+
+# =====================================================================
+# 5. BOT CORE & CHAT LEVELING LISTENER
+# =====================================================================
+class LevelGoldBot(commands.Bot):
+    def __init__(self, mi: bool = True, mem_i: bool = True):
+        intents = discord.Intents.default()
+        intents.message_content = mi
+        intents.members = mem_i
+        super().__init__(command_prefix="!", intents=intents, help_command=None)
+        self._synced = False
+
+    async def setup_hook(self):
+        self.add_view(RewardsShopView())
+        if not self._synced:
+            try:
+                await self.tree.sync()
+                self._synced = True
+            except Exception as e:
+                print(f"Sync notice: {e}")
+
+    async def on_ready(self):
+        global BOT_STATUS
+        BOT_STATUS = f"ONLINE as {self.user}"
+        print(f"✅ Level, Gold Games & Rewards Shop Bot ONLINE as {self.user}")
+        try:
+            await self.change_presence(activity=discord.Activity(type=discord.ActivityType.playing, name="/games & /shop 🪙"))
+        except Exception:
+            pass
+
+    async def on_message(self, msg: discord.Message):
+        """Awards Chat XP & Level-Ups (with 25s anti-spam cooldown)."""
+        if msg.author.bot or not msg.guild:
+            return
+        await self.process_commands(msg)
+
+        gid, uid = msg.guild.id, msg.author.id
+        now = time.time()
+        u = get_user(gid, uid)
+        u["msgs"] = int(u.get("msgs", 0)) + 1
+
+        if (now - LAST_XP_TS.get((gid, uid), 0.0)) < XP_COOLDOWN_SEC:
+            if u["msgs"] % 15 == 0:
+                save_db()
+            return
+        LAST_XP_TS[(gid, uid)] = now
+
+        gained_xp = random.randint(15, 28)
+        u["xp"] = int(u.get("xp", 0)) + gained_xp
+        leveled_up = False
+
+        while u["xp"] >= xp_for_next_level(int(u["level"])):
+            u["xp"] -= xp_for_next_level(int(u["level"]))
+            u["level"] = int(u["level"]) + 1
+            leveled_up = True
+
+        save_db()
+
+        if leveled_up:
+            lv_ch_id = int(gcfg(gid).get("levelup_ch", 0))
+            target_ch = msg.guild.get_channel(lv_ch_id) if lv_ch_id else msg.channel
+            if target_ch:
+                emb = discord.Embed(
+                    title="🎉 LEVEL UP!",
+                    description=(
+                        f"⭐ Congratulations {msg.author.mention}! You climbed to **Level `{u['level']}`** by chatting!\n"
+                        f"🎮 *Want Gold for the Rewards Shop? Play mini-games with **`/games`**!*"
+                    ),
+                    color=discord.Color.from_rgb(245, 184, 0),
+                )
+                emb.set_thumbnail(url=msg.author.display_avatar.url)
+                try:
+                    await target_ch.send(content=msg.author.mention, embed=emb)
+                except Exception:
+                    pass
