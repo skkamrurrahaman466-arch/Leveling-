@@ -1227,4 +1227,145 @@ def reg_cmds(bot: LevelGoldBot):
         await i.response.defer(ephemeral=True)
         g = i.guild
         c = gcfg(g.id)
- 
+        existing = {r.name: r for r in g.roles}
+
+        specs = [
+            ("gold_role", "👑 Gold Role", discord.Color.gold(), True, discord.Permissions.none()),
+            ("nick_role", "RoWifi Nickname Bypass", discord.Color.from_rgb(230, 126, 34), False, discord.Permissions(change_nickname=True)),
+            ("image_role", "🖼️ Image Perms", discord.Color.from_rgb(52, 152, 219), False, discord.Permissions(attach_files=True)),
+            ("gif_role", "🎞️ GIF Perms", discord.Color.from_rgb(155, 89, 182), False, discord.Permissions(embed_links=True, use_external_stickers=True, use_external_emojis=True)),
+        ]
+        created_lines = []
+        for cfg_key, r_name, col, hoist, perms in specs:
+            role = existing.get(r_name)
+            if not role:
+                try:
+                    role = await g.create_role(name=r_name, color=col, hoist=hoist, permissions=perms, reason="Gold Rewards Shop Auto-Create")
+                except discord.Forbidden:
+                    return await i.followup.send("❌ Bot needs **Manage Roles** permission!", ephemeral=True)
+            c[cfg_key] = role.id
+            created_lines.append(f"• {role.mention}")
+        save_db()
+
+        await i.followup.send(
+            "✅ **All 4 Rewards Shop Roles Created & Linked!**\n"
+            + "\n".join(created_lines)
+            + "\n\n**🔗 Important RoWifi Step (10 Seconds):**\n"
+            "Go to **rowifi.xyz Dashboard ➔ Settings** (or run RoWifi's `/settings`) and add **`@RoWifi Nickname Bypass`** to **Nickname Bypass Roles** so RoWifi skips changing nicknames for anyone who buys it!\n"
+            "*(Also drag my Bot Role ABOVE these 4 roles in Server Settings ➔ Roles.)*",
+            ephemeral=True,
+        )
+
+    @bot.tree.command(name="shop_setup", description="Admins: Link existing roles (including your RoWifi Nickname Bypass role) & channels")
+    async def s_setup(
+        i: discord.Interaction,
+        gold_role: discord.Role = None,
+        rowifi_nick_bypass_role: discord.Role = None,
+        image_perms_role: discord.Role = None,
+        gif_perms_role: discord.Role = None,
+        levelup_channel: discord.TextChannel = None,
+        games_channel: discord.TextChannel = None,
+    ):
+        if not i.user.guild_permissions.administrator:
+            return await i.response.send_message("❌ Administrators only.", ephemeral=True)
+        c = gcfg(i.guild.id)
+        if gold_role:
+            c["gold_role"] = gold_role.id
+        if rowifi_nick_bypass_role:
+            c["nick_role"] = rowifi_nick_bypass_role.id
+        if image_perms_role:
+            c["image_role"] = image_perms_role.id
+        if gif_perms_role:
+            c["gif_role"] = gif_perms_role.id
+        if levelup_channel:
+            c["levelup_ch"] = levelup_channel.id
+        if games_channel:
+            c["games_ch"] = games_channel.id
+        save_db()
+        await i.response.send_message(
+            "✅ **Level, Games & Rewards Shop Settings Saved!**\n"
+            "👉 Make sure your **RoWifi Nickname Bypass** role is also selected under **Nickname Bypass** in **rowifi.xyz Dashboard ➔ Settings**!\n"
+            "Run **`/shop`** to view your Rewards Shop and **`/games`** to play!",
+            ephemeral=True,
+        )
+
+    @bot.tree.command(name="shop_price", description="Admins: Change the Gold price of any Rewards Shop item")
+    @app_commands.choices(item=[
+        app_commands.Choice(name="🖼️ Image Perms", value="image_perms"),
+        app_commands.Choice(name="🎞️ GIF Perms", value="gif_perms"),
+        app_commands.Choice(name="👑 Gold Role", value="gold_role"),
+        app_commands.Choice(name="🏷️ RoWifi Nickname Bypass", value="nick_bypass"),
+    ])
+    async def s_price(i: discord.Interaction, item: app_commands.Choice[str], new_gold_price: int):
+        if not i.user.guild_permissions.administrator:
+            return await i.response.send_message("❌ Administrators only.", ephemeral=True)
+        if new_gold_price < 0:
+            return await i.response.send_message("❌ Price must be `0` or higher.", ephemeral=True)
+        gcfg(i.guild.id).setdefault("prices", {})[item.value] = new_gold_price
+        save_db()
+        await i.response.send_message(f"✅ Updated **{item.name}** price to **`{new_gold_price:,}` Gold**!", ephemeral=True)
+
+    @bot.tree.command(name="admin_gold", description="Admins: Add, remove, or set a player's Gold balance")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="➕ Add Gold", value="add"),
+        app_commands.Choice(name="➖ Remove Gold", value="remove"),
+        app_commands.Choice(name="🎯 Set Exact Gold", value="set"),
+    ])
+    async def s_admingold(i: discord.Interaction, action: app_commands.Choice[str], member: discord.Member, amount: int):
+        if not i.user.guild_permissions.administrator:
+            return await i.response.send_message("❌ Administrators only.", ephemeral=True)
+        u = get_user(i.guild.id, member.id)
+        if action.value == "add":
+            u["gold"] = max(0, int(u["gold"]) + amount)
+        elif action.value == "remove":
+            u["gold"] = max(0, int(u["gold"]) - amount)
+        else:
+            u["gold"] = max(0, amount)
+        save_db()
+        await i.response.send_message(f"✅ Updated {member.mention}'s balance to **`{u['gold']:,}` Gold**.", ephemeral=True)
+
+
+# =====================================================================
+# 7. MAIN ENTRYPOINT (24/7 + 429 AUTO-RETRY)
+# =====================================================================
+async def main():
+    global BOT_STATUS
+    await run_web()
+    asyncio.create_task(self_ping())
+    if not TOKEN:
+        BOT_STATUS = "MISSING BOT_TOKEN"
+        print("❌ ERROR: Add BOT_TOKEN in Environment Variables!")
+        while True:
+            await asyncio.sleep(3600)
+    mi, mem_i, w = True, True, 90
+    while True:
+        bot = LevelGoldBot(mi, mem_i)
+        reg_cmds(bot)
+        try:
+            await bot.start(TOKEN)
+            break
+        except discord.PrivilegedIntentsRequired:
+            print("⚠️ Enable MESSAGE CONTENT & SERVER MEMBERS INTENTS in Discord Developer Portal -> Bot!")
+            await bot.close()
+            if mem_i:
+                mem_i = False
+            elif mi:
+                mi = False
+            else:
+                await asyncio.sleep(60)
+        except discord.HTTPException as e:
+            await bot.close()
+            if e.status == 429:
+                BOT_STATUS = f"429 wait {w}s"
+                await asyncio.sleep(w)
+                w = min(w + 60, 300)
+            else:
+                await asyncio.sleep(60)
+        except Exception as e:
+            await bot.close()
+            BOT_STATUS = f"Retry ({type(e).__name__})"
+            await asyncio.sleep(60)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
